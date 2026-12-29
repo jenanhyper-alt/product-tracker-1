@@ -331,34 +331,52 @@ export default function App() {
     }
   }
 
+  // DELETE PRODUCT AND ALL ITS MOVEMENT HISTORY
   async function deleteProduct(product) {
-    const hasHistory = movements.some(
+    const historyCount = movements.filter(
       (m) => m.product_id === product.id
-    );
-
-    if (hasHistory) {
-      setMessage(
-        "This product has movement history. Deletion is blocked to protect its records."
-      );
-      return;
-    }
+    ).length;
 
     const confirmed = window.confirm(
-      `Delete "${product.name}" permanently? This cannot be undone.`
+      `Delete "${product.name}" permanently?\n\n` +
+        `This will also delete ${historyCount} movement record(s) ` +
+        `and its stored photo.\n\n` +
+        "This action cannot be undone."
     );
 
     if (!confirmed) return;
 
-    const { error } = await supabase
+    setMessage("");
+
+    // First, delete all movement records for this product.
+    const { error: movementError } = await supabase
+      .from("product_movements")
+      .delete()
+      .eq("product_id", product.id);
+
+    if (movementError) {
+      setMessage(
+        "Could not delete movement history: " + movementError.message
+      );
+      return;
+    }
+
+    // Next, delete the product itself.
+    const { error: productError } = await supabase
       .from("products")
       .delete()
       .eq("id", product.id);
 
-    if (error) {
-      setMessage(error.message);
+    if (productError) {
+      setMessage(
+        "Movement history was deleted, but the product could not be deleted: " +
+          productError.message
+      );
+      await loadData();
       return;
     }
 
+    // Finally, remove the product photo from Supabase Storage.
     if (product.image_path) {
       const { error: storageError } = await supabase.storage
         .from("product-images")
@@ -366,7 +384,7 @@ export default function App() {
 
       if (storageError) {
         setMessage(
-          "Product deleted, but its photo could not be removed: " +
+          "Product and history deleted, but its photo could not be removed: " +
             storageError.message
         );
         await loadData();
@@ -374,7 +392,15 @@ export default function App() {
       }
     }
 
-    setMessage("Product deleted successfully.");
+    if (selectedHistoryProduct?.id === product.id) {
+      setSelectedHistoryProduct(null);
+      setPage("All Products");
+    }
+
+    setMessage(
+      `Product "${product.name}" and its movement history deleted successfully.`
+    );
+
     await loadData();
   }
 
@@ -390,8 +416,10 @@ export default function App() {
   }
 
   function companyFor(companyId) {
-    return companies.find((c) => c.id === companyId)?.name ||
-      "Unknown company";
+    return (
+      companies.find((c) => c.id === companyId)?.name ||
+      "Unknown company"
+    );
   }
 
   function productHistory(productId) {
