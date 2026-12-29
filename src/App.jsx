@@ -515,8 +515,8 @@ export default function App() {
         <div className="brand">
           <div className="brand-icon">P</div>
           <div>
-            <strong>Product Tracker</strong>
-            <small>Administrator</small>
+            <strong>Jenan Hypermarket</strong>
+            <small>by KARTHICK</small>
           </div>
         </div>
 
