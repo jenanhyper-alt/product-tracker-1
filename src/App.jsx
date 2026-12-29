@@ -27,32 +27,34 @@ export default function App() {
   const [selectedProducts, setSelectedProducts] = useState([]);
   const [selectedCompany, setSelectedCompany] = useState("");
 
-  useEffect(() => {
-    let mounted = true;
+  const [editingProduct, setEditingProduct] = useState(null);
+  const [editName, setEditName] = useState("");
+  const [editDescription, setEditDescription] = useState("");
+  const [editSerial, setEditSerial] = useState("");
+  const [editPhoto, setEditPhoto] = useState(null);
+  const [selectedHistoryProduct, setSelectedHistoryProduct] =
+    useState(null);
 
-    supabase.auth.getSession().then(({ data }) => {
-      if (mounted) {
-        setSession(data.session);
-        setAuthLoading(false);
-      }
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data, error }) => {
+      if (error) setLoginError(error.message);
+      setSession(data?.session || null);
+      setAuthLoading(false);
     });
 
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, newSession) => {
       setSession(newSession);
-      setAuthLoading(false);
     });
 
-    return () => {
-      mounted = false;
-      subscription.unsubscribe();
-    };
+    return () => subscription.unsubscribe();
   }, []);
 
   useEffect(() => {
-    if (session) loadData();
-    else {
+    if (session) {
+      loadData();
+    } else {
       setProducts([]);
       setCompanies([]);
       setMovements([]);
@@ -107,51 +109,59 @@ export default function App() {
     setLoading(false);
   }
 
+  async function uploadPhoto(file) {
+    if (!file) return null;
+
+    if (!file.type.startsWith("image/")) {
+      throw new Error("Please select an image file.");
+    }
+
+    const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "-");
+    const fileName = `${Date.now()}-${safeName}`;
+
+    const { data, error } = await supabase.storage
+      .from("product-images")
+      .upload(fileName, file);
+
+    if (error) throw error;
+
+    return data.path;
+  }
+
   async function addProduct(e) {
     e.preventDefault();
     setMessage("");
 
-    let imagePath = null;
+    try {
+      const imagePath = photo ? await uploadPhoto(photo) : null;
 
-    if (photo) {
-      const fileName = `${Date.now()}-${photo.name.replace(/[^a-zA-Z0-9._-]/g, "-")}`;
+      const { error } = await supabase.from("products").insert({
+        name: productName.trim(),
+        description: description.trim(),
+        serial_number: serialNumber.trim(),
+        image_path: imagePath,
+        status: "in_shop",
+      });
 
-      const { error } = await supabase.storage
-        .from("product-images")
-        .upload(fileName, photo);
+      if (error) throw error;
 
-      if (error) {
-        setMessage(error.message);
-        return;
-      }
+      setProductName("");
+      setDescription("");
+      setSerialNumber("");
+      setPhoto(null);
+      e.target.reset();
 
-      imagePath = fileName;
-    }
-
-    const { error } = await supabase.from("products").insert({
-      name: productName,
-      description,
-      serial_number: serialNumber,
-      image_path: imagePath,
-      status: "in_shop",
-    });
-
-    if (error) {
+      setMessage("Product added successfully.");
+      setPage("All Products");
+      await loadData();
+    } catch (error) {
       setMessage(error.message);
-      return;
     }
-
-    setProductName("");
-    setDescription("");
-    setSerialNumber("");
-    setPhoto(null);
-    setMessage("Product added successfully.");
-    setPage("All Products");
-    await loadData();
   }
 
   async function addCompany(e) {
     e.preventDefault();
+    setMessage("");
 
     const { error } = await supabase.from("companies").insert({
       name: companyName.trim(),
@@ -185,7 +195,9 @@ export default function App() {
     }
 
     const available = products.filter(
-      (p) => selectedProducts.includes(p.id) && p.status !== "sent_to_company"
+      (p) =>
+        selectedProducts.includes(p.id) &&
+        p.status !== "sent_to_company"
     );
 
     if (!available.length) {
@@ -216,7 +228,11 @@ export default function App() {
       .in("id", available.map((p) => p.id));
 
     if (updateError) {
-      setMessage(updateError.message);
+      setMessage(
+        "Movement was recorded, but product status could not be updated: " +
+          updateError.message
+      );
+      await loadData();
       return;
     }
 
@@ -238,7 +254,7 @@ export default function App() {
       .maybeSingle();
 
     if (error || !movement) {
-      setMessage(error?.message || "Active company movement not found.");
+      setMessage(error?.message || "Active movement not found.");
       return;
     }
 
@@ -258,7 +274,11 @@ export default function App() {
       .eq("id", productId);
 
     if (productError) {
-      setMessage(productError.message);
+      setMessage(
+        "Return date saved, but product status could not be updated: " +
+          productError.message
+      );
+      await loadData();
       return;
     }
 
@@ -266,26 +286,156 @@ export default function App() {
     await loadData();
   }
 
+  function startEdit(product) {
+    setEditingProduct(product);
+    setEditName(product.name || "");
+    setEditDescription(product.description || "");
+    setEditSerial(product.serial_number || "");
+    setEditPhoto(null);
+    setMessage("");
+    setPage("Edit Product");
+  }
+
+  async function saveEdit(e) {
+    e.preventDefault();
+    if (!editingProduct) return;
+
+    setMessage("");
+
+    try {
+      let imagePath = editingProduct.image_path || null;
+
+      if (editPhoto) {
+        imagePath = await uploadPhoto(editPhoto);
+      }
+
+      const { error } = await supabase
+        .from("products")
+        .update({
+          name: editName.trim(),
+          description: editDescription.trim(),
+          serial_number: editSerial.trim(),
+          image_path: imagePath,
+        })
+        .eq("id", editingProduct.id);
+
+      if (error) throw error;
+
+      setEditingProduct(null);
+      setEditPhoto(null);
+      setMessage("Product updated successfully.");
+      setPage("All Products");
+      await loadData();
+    } catch (error) {
+      setMessage(error.message);
+    }
+  }
+
+  async function deleteProduct(product) {
+    const hasHistory = movements.some(
+      (m) => m.product_id === product.id
+    );
+
+    if (hasHistory) {
+      setMessage(
+        "This product has movement history. Deletion is blocked to protect its records."
+      );
+      return;
+    }
+
+    const confirmed = window.confirm(
+      `Delete "${product.name}" permanently? This cannot be undone.`
+    );
+
+    if (!confirmed) return;
+
+    const { error } = await supabase
+      .from("products")
+      .delete()
+      .eq("id", product.id);
+
+    if (error) {
+      setMessage(error.message);
+      return;
+    }
+
+    if (product.image_path) {
+      const { error: storageError } = await supabase.storage
+        .from("product-images")
+        .remove([product.image_path]);
+
+      if (storageError) {
+        setMessage(
+          "Product deleted, but its photo could not be removed: " +
+            storageError.message
+        );
+        await loadData();
+        return;
+      }
+    }
+
+    setMessage("Product deleted successfully.");
+    await loadData();
+  }
+
+  async function getPhotoUrl(path) {
+    if (!path) return null;
+
+    const { data, error } = await supabase.storage
+      .from("product-images")
+      .createSignedUrl(path, 3600);
+
+    if (error) return null;
+    return data?.signedUrl || null;
+  }
+
+  function companyFor(companyId) {
+    return companies.find((c) => c.id === companyId)?.name ||
+      "Unknown company";
+  }
+
+  function productHistory(productId) {
+    return movements.filter((m) => m.product_id === productId);
+  }
+
+  function showHistory(product) {
+    setSelectedHistoryProduct(product);
+    setPage("Product History");
+    setMessage("");
+  }
+
+  function formatDate(value) {
+    if (!value) return "—";
+
+    return new Date(value).toLocaleString(undefined, {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  }
+
   if (authLoading) {
-    return <div className="loading-screen">Loading website...</div>;
+    return <div className="app-loading">Loading Product Tracker...</div>;
   }
 
   if (!session) {
     return (
-      <main className="login-screen">
-        <form className="login-card" onSubmit={login}>
-          <div className="login-logo">P</div>
+      <main className="auth-screen">
+        <form className="auth-card" onSubmit={login}>
+          <div className="auth-logo">P</div>
           <h1>Product Tracker</h1>
-          <p>Administrator sign in</p>
+          <p>Sign in to your administrator account</p>
 
-          {loginError && <div className="error-message">{loginError}</div>}
+          {loginError && <div className="auth-error">{loginError}</div>}
 
           <label>Email address</label>
           <input
             type="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            placeholder="Your admin email"
+            placeholder="Enter your email"
             required
           />
 
@@ -294,11 +444,11 @@ export default function App() {
             type="password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            placeholder="Your password"
+            placeholder="Enter your password"
             required
           />
 
-          <button className="primary-button" disabled={loginBusy}>
+          <button type="submit" disabled={loginBusy}>
             {loginBusy ? "Signing in..." : "Sign in"}
           </button>
         </form>
@@ -306,348 +456,573 @@ export default function App() {
     );
   }
 
-  const inShop = products.filter((p) => p.status !== "sent_to_company").length;
+  const inShop = products.filter(
+    (p) => p.status !== "sent_to_company"
+  ).length;
+
   const withCompany = products.filter(
     (p) => p.status === "sent_to_company"
   ).length;
+
   const returned = products.filter(
     (p) => p.status === "returned_to_shop"
   ).length;
 
-  const availableProducts = products.filter(
+  const activeProducts = products.filter(
     (p) => p.status !== "sent_to_company"
   );
 
-  const navItems = [
+  const navigation = [
     "Dashboard",
     "All Products",
     "Add Product",
     "Send Products",
     "Companies",
+    "Movement History",
   ];
 
   return (
-    <div className="website">
+    <div className="tracker">
       <aside className="sidebar">
         <div className="brand">
-          <div className="brand-mark">P</div>
+          <div className="brand-icon">P</div>
           <div>
             <strong>Product Tracker</strong>
-            <span>ADMINISTRATOR</span>
+            <small>Administrator</small>
           </div>
         </div>
 
-        <div className="nav-label">WORKSPACE</div>
         <nav>
-          {navItems.map((item) => (
+          {navigation.map((item) => (
             <button
               key={item}
-              className={`nav-button ${page === item ? "selected" : ""}`}
+              className={page === item ? "nav-link active" : "nav-link"}
               onClick={() => {
                 setPage(item);
                 setMessage("");
               }}
             >
-              {item === "Dashboard" ? "▦" :
-               item === "All Products" ? "▤" :
-               item === "Add Product" ? "+" :
-               item === "Send Products" ? "↗" : "▣"}
-              <span>{item}</span>
+              {item}
             </button>
           ))}
         </nav>
 
-        <div className="sidebar-bottom">
-          <div className="admin-info">
-            <div className="avatar">A</div>
-            <div>
-              <strong>Administrator</strong>
-              <span>Private account</span>
-            </div>
-          </div>
-          <button className="logout-button" onClick={logout}>
-            ↪ <span>Log out</span>
-          </button>
-        </div>
+        <button className="logout-button" onClick={logout}>
+          Log out
+        </button>
       </aside>
 
-      <main className="main-area">
+      <main className="main-content">
         <header className="topbar">
           <div>
-            <div className="eyebrow">YOUR WORKSPACE</div>
-            <h1>{page}</h1>
+            <h2>{page}</h2>
+            <p>Manage your products and company movements</p>
           </div>
-          <button className="secondary-button" onClick={loadData}>
-            ↻ Refresh
+          <button className="refresh-button" onClick={loadData}>
+            Refresh
           </button>
         </header>
 
-        <div className="content">
-          {message && <div className="notice">{message}</div>}
-          {loading && <div className="loading-note">Updating records...</div>}
+        {message && <div className="notice">{message}</div>}
+        {loading && <p>Loading records...</p>}
 
-          {page === "Dashboard" && (
-            <>
-              <div className="welcome">
-                <div>
-                  <span>OVERVIEW</span>
-                  <h2>Welcome back</h2>
-                  <p>Here is the current status of your products.</p>
-                </div>
-                <button
-                  className="primary-button"
-                  onClick={() => setPage("Add Product")}
-                >
-                  + Add product
-                </button>
+        {page === "Dashboard" && (
+          <>
+            <section className="stats-grid">
+              <div className="stat-card">
+                <span>Total products</span>
+                <strong>{products.length}</strong>
               </div>
+              <div className="stat-card">
+                <span>In shop</span>
+                <strong>{inShop}</strong>
+              </div>
+              <div className="stat-card">
+                <span>With companies</span>
+                <strong>{withCompany}</strong>
+              </div>
+              <div className="stat-card">
+                <span>Returned</span>
+                <strong>{returned}</strong>
+              </div>
+            </section>
 
-              <section className="stats-grid">
-                <Stat title="Total products" value={products.length} symbol="▤" />
-                <Stat title="Currently in shop" value={inShop} symbol="⌂" />
-                <Stat title="With companies" value={withCompany} symbol="↗" />
-                <Stat title="Returned products" value={returned} symbol="↩" />
-              </section>
-
-              <section className="panel">
-                <div className="panel-heading">
-                  <div>
-                    <h3>Recent products</h3>
-                    <p>Your latest product records</p>
-                  </div>
-                  <button className="text-button" onClick={() => setPage("All Products")}>
-                    View all →
-                  </button>
-                </div>
-                <ProductTable
-                  products={products.slice(0, 5)}
-                  companies={companies}
-                  movements={movements}
-                  onReturn={returnProduct}
-                />
-              </section>
-            </>
-          )}
-
-          {page === "All Products" && (
             <section className="panel">
               <div className="panel-heading">
-                <div>
-                  <h3>All products</h3>
-                  <p>Manage products recorded in your shop</p>
-                </div>
-                <button className="primary-button" onClick={() => setPage("Add Product")}>
-                  + Add product
+                <h3>Recent products</h3>
+                <button onClick={() => setPage("All Products")}>
+                  View all
                 </button>
               </div>
+
               <ProductTable
-                products={products}
-                companies={companies}
-                movements={movements}
+                products={products.slice(0, 5)}
                 onReturn={returnProduct}
+                onEdit={startEdit}
+                onDelete={deleteProduct}
+                onHistory={showHistory}
+                getPhotoUrl={getPhotoUrl}
               />
             </section>
-          )}
+          </>
+        )}
 
-          {page === "Add Product" && (
-            <section className="panel form-panel">
-              <div className="panel-heading">
-                <div>
-                  <h3>Add a product</h3>
-                  <p>Enter the product details below</p>
-                </div>
-              </div>
-              <form onSubmit={addProduct}>
-                <label>Product name *</label>
-                <input value={productName} onChange={(e) => setProductName(e.target.value)} required placeholder="Enter product name" />
+        {page === "All Products" && (
+          <section className="panel">
+            <div className="panel-heading">
+              <h3>All products</h3>
+              <button onClick={() => setPage("Add Product")}>
+                + Add product
+              </button>
+            </div>
 
-                <label>Serial number</label>
-                <input value={serialNumber} onChange={(e) => setSerialNumber(e.target.value)} placeholder="Enter serial number" />
+            <ProductTable
+              products={products}
+              onReturn={returnProduct}
+              onEdit={startEdit}
+              onDelete={deleteProduct}
+              onHistory={showHistory}
+              getPhotoUrl={getPhotoUrl}
+            />
+          </section>
+        )}
 
-                <label>Description</label>
-                <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows="4" placeholder="Additional details (optional)" />
+        {page === "Add Product" && (
+          <section className="panel form-panel">
+            <h3>Add a new product</h3>
+            <form onSubmit={addProduct}>
+              <label>Product name *</label>
+              <input
+                value={productName}
+                onChange={(e) => setProductName(e.target.value)}
+                required
+                placeholder="Enter product name"
+              />
 
-                <label>Product photo</label>
-                <input type="file" accept="image/*" onChange={(e) => setPhoto(e.target.files?.[0] || null)} />
+              <label>Serial number</label>
+              <input
+                value={serialNumber}
+                onChange={(e) => setSerialNumber(e.target.value)}
+                placeholder="Enter serial number"
+              />
 
-                {photo && <p className="file-note">Selected: {photo.name}</p>}
+              <label>Description</label>
+              <textarea
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Product details"
+                rows="4"
+              />
 
-                <button className="primary-button" type="submit">Save product</button>
-              </form>
-            </section>
-          )}
+              <label>Product photo</label>
+              <input
+                type="file"
+                accept="image/*"
+                onChange={(e) =>
+                  setPhoto(e.target.files?.[0] || null)
+                }
+              />
 
-          {page === "Send Products" && (
-            <section className="panel form-panel">
-              <div className="panel-heading">
-                <div>
-                  <h3>Send products to a company</h3>
-                  <p>Select a company and the products being sent</p>
-                </div>
-              </div>
-              <form onSubmit={sendProducts}>
-                <label>Company *</label>
-                <select value={selectedCompany} onChange={(e) => setSelectedCompany(e.target.value)} required>
-                  <option value="">Choose a company</option>
-                  {companies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-                </select>
+              <button type="submit">Save product</button>
+            </form>
+          </section>
+        )}
 
-                <label>Products *</label>
-                <div className="selection-list">
-                  {availableProducts.map((p) => (
-                    <label className="selection-item" key={p.id}>
-                      <input type="checkbox" checked={selectedProducts.includes(p.id)} onChange={() => toggleProduct(p.id)} />
-                      <span>{p.name}</span>
-                      <small>{p.serial_number || "No serial number"}</small>
-                    </label>
-                  ))}
-                  {availableProducts.length === 0 && <p>No products available to send.</p>}
-                </div>
+        {page === "Edit Product" && editingProduct && (
+          <section className="panel form-panel">
+            <div className="panel-heading">
+              <h3>Edit product</h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingProduct(null);
+                  setPage("All Products");
+                }}
+              >
+                Cancel
+              </button>
+            </div>
 
-                <button className="primary-button" type="submit">Confirm and send products</button>
-              </form>
-            </section>
-          )}
+            <form onSubmit={saveEdit}>
+              <label>Product name *</label>
+              <input
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                required
+              />
 
-          {page === "Companies" && (
-            <section className="panel">
-              <div className="panel-heading">
-                <div>
-                  <h3>Companies</h3>
-                  <p>Companies that receive your products</p>
-                </div>
-              </div>
+              <label>Serial number</label>
+              <input
+                value={editSerial}
+                onChange={(e) => setEditSerial(e.target.value)}
+              />
 
-              <form className="company-form" onSubmit={addCompany}>
-                <input value={companyName} onChange={(e) => setCompanyName(e.target.value)} placeholder="Enter company name" required />
-                <button className="primary-button" type="submit">+ Add company</button>
-              </form>
+              <label>Description</label>
+              <textarea
+                value={editDescription}
+                onChange={(e) => setEditDescription(e.target.value)}
+                rows="4"
+              />
 
-              <div className="company-list">
+              <label>Replace product photo</label>
+              <input
+                type="file"
+                accept="image/*"
+                onChange={(e) =>
+                  setEditPhoto(e.target.files?.[0] || null)
+                }
+              />
+
+              <p className="form-help">
+                Leave the photo field empty to keep the existing photo.
+              </p>
+
+              <button type="submit">Save changes</button>
+            </form>
+          </section>
+        )}
+
+        {page === "Send Products" && (
+          <section className="panel form-panel">
+            <h3>Send products to a company</h3>
+            <form onSubmit={sendProducts}>
+              <label>Select company *</label>
+              <select
+                value={selectedCompany}
+                onChange={(e) => setSelectedCompany(e.target.value)}
+                required
+              >
+                <option value="">Choose a company</option>
                 {companies.map((company) => (
-                  <div className="company-row" key={company.id}>
-                    <div className="company-icon">C</div>
-                    <div className="company-details">
-                      <strong>{company.name}</strong>
-                      <span>
-                        {movements.filter((m) => m.company_id === company.id && !m.returned_at).length} active products
-                      </span>
-                    </div>
-                  </div>
+                  <option key={company.id} value={company.id}>
+                    {company.name}
+                  </option>
                 ))}
-                {companies.length === 0 && <p>No companies added yet.</p>}
+              </select>
+
+              <label>Select products *</label>
+              <div className="selection-list">
+                {activeProducts.map((product) => (
+                  <label className="selection-item" key={product.id}>
+                    <input
+                      type="checkbox"
+                      checked={selectedProducts.includes(product.id)}
+                      onChange={() => toggleProduct(product.id)}
+                    />
+                    <span>{product.name}</span>
+                    {product.serial_number && (
+                      <small>{product.serial_number}</small>
+                    )}
+                  </label>
+                ))}
+
+                {activeProducts.length === 0 && (
+                  <p>No products available to send.</p>
+                )}
               </div>
-            </section>
-          )}
-        </div>
+
+              <button type="submit">Send selected products</button>
+            </form>
+          </section>
+        )}
+
+        {page === "Companies" && (
+          <section className="panel">
+            <h3>Companies</h3>
+
+            <form className="company-form" onSubmit={addCompany}>
+              <input
+                value={companyName}
+                onChange={(e) => setCompanyName(e.target.value)}
+                placeholder="Enter company name"
+                required
+              />
+              <button type="submit">Add company</button>
+            </form>
+
+            <div className="company-list">
+              {companies.map((company) => (
+                <div className="company-item" key={company.id}>
+                  <strong>{company.name}</strong>
+                  <span>
+                    {
+                      movements.filter(
+                        (m) =>
+                          m.company_id === company.id && !m.returned_at
+                      ).length
+                    }{" "}
+                    active products
+                  </span>
+                </div>
+              ))}
+
+              {companies.length === 0 && (
+                <p>No companies added yet.</p>
+              )}
+            </div>
+          </section>
+        )}
+
+        {page === "Movement History" && (
+          <section className="panel">
+            <div className="panel-heading">
+              <h3>All movement records</h3>
+              <span>{movements.length} records</span>
+            </div>
+
+            <MovementTable
+              movements={movements}
+              products={products}
+              companyFor={companyFor}
+              formatDate={formatDate}
+              onHistory={showHistory}
+            />
+          </section>
+        )}
+
+        {page === "Product History" && selectedHistoryProduct && (
+          <section className="panel">
+            <div className="panel-heading">
+              <div>
+                <h3>{selectedHistoryProduct.name}</h3>
+                <p>
+                  Serial number:{" "}
+                  {selectedHistoryProduct.serial_number || "—"}
+                </p>
+              </div>
+              <button onClick={() => setPage("All Products")}>
+                Back to products
+              </button>
+            </div>
+
+            <MovementTable
+              movements={productHistory(selectedHistoryProduct.id)}
+              products={products}
+              companyFor={companyFor}
+              formatDate={formatDate}
+              onHistory={showHistory}
+              hideProduct
+            />
+          </section>
+        )}
       </main>
     </div>
   );
 }
 
-function Stat({ title, value, symbol }) {
-  return (
-    <div className="stat-card">
-      <div className="stat-top">
-        <span>{title}</span>
-        <div className="stat-symbol">{symbol}</div>
-      </div>
-      <strong>{value}</strong>
-    </div>
-  );
-}
+function ProductTable({
+  products,
+  onReturn,
+  onEdit,
+  onDelete,
+  onHistory,
+  getPhotoUrl,
+}) {
+  const [photoUrls, setPhotoUrls] = useState({});
 
-function ProductTable({ products, companies, movements, onReturn }) {
-  if (!products.length) {
-    return <div className="empty-state">No products found.</div>;
-  }
+  useEffect(() => {
+    let active = true;
+
+    async function loadPhotos() {
+      const entries = await Promise.all(
+        products
+          .filter((p) => p.image_path)
+          .map(async (p) => [
+            p.id,
+            await getPhotoUrl(p.image_path),
+          ])
+      );
+
+      if (active) {
+        setPhotoUrls((current) => ({
+          ...current,
+          ...Object.fromEntries(entries),
+        }));
+      }
+    }
+
+    loadPhotos();
+
+    return () => {
+      active = false;
+    };
+  }, [products, getPhotoUrl]);
 
   return (
-    <div className="table-scroll">
+    <div className="table-wrap">
       <table>
         <thead>
           <tr>
-            <th>PRODUCT</th>
-            <th>SERIAL NUMBER</th>
-            <th>COMPANY</th>
-            <th>STATUS</th>
-            <th>ACTION</th>
+            <th>Product</th>
+            <th>Serial number</th>
+            <th>Status</th>
+            <th>Actions</th>
           </tr>
         </thead>
-        <tbody>
-          {products.map((product) => {
-            const movement = movements.find(
-              (m) => m.product_id === product.id && !m.returned_at
-            );
-            const company = companies.find(
-              (c) => c.id === movement?.company_id
-            );
 
-            return (
-              <ProductRow
-                key={product.id}
-                product={product}
-                company={company}
-                onReturn={onReturn}
-              />
-            );
-          })}
+        <tbody>
+          {products.map((product) => (
+            <tr key={product.id}>
+              <td>
+                <div className="product-cell">
+                  {photoUrls[product.id] && (
+                    <img src={photoUrls[product.id]} alt="" />
+                  )}
+                  <div>
+                    <strong>{product.name}</strong>
+                    {product.description && (
+                      <small>{product.description}</small>
+                    )}
+                  </div>
+                </div>
+              </td>
+
+              <td>{product.serial_number || "—"}</td>
+
+              <td>
+                <span
+                  className={
+                    product.status === "sent_to_company"
+                      ? "status sent"
+                      : "status available"
+                  }
+                >
+                  {product.status === "sent_to_company"
+                    ? "With company"
+                    : product.status === "returned_to_shop"
+                    ? "Returned"
+                    : "In shop"}
+                </span>
+              </td>
+
+              <td>
+                <div className="product-actions">
+                  <button
+                    type="button"
+                    onClick={() => onEdit(product)}
+                  >
+                    Edit
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onHistory(product)}
+                  >
+                    History
+                  </button>
+
+                  {product.status === "sent_to_company" && (
+                    <button
+                      type="button"
+                      className="return-button"
+                      onClick={() => onReturn(product.id)}
+                    >
+                      Mark returned
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    className="delete-button"
+                    onClick={() => onDelete(product)}
+                  >
+                    Delete
+                  </button>
+                </div>
+              </td>
+            </tr>
+          ))}
+
+          {products.length === 0 && (
+            <tr>
+              <td colSpan="4" className="empty-state">
+                No products found.
+              </td>
+            </tr>
+          )}
         </tbody>
       </table>
     </div>
   );
 }
 
-function ProductRow({ product, company, onReturn }) {
-  const [photoUrl, setPhotoUrl] = useState("");
-
-  useEffect(() => {
-    let active = true;
-
-    async function loadPhoto() {
-      if (!product.image_path) return;
-
-      const { data, error } = await supabase.storage
-        .from("product-images")
-        .createSignedUrl(product.image_path, 3600);
-
-      if (active && !error) setPhotoUrl(data?.signedUrl || "");
-    }
-
-    loadPhoto();
-    return () => { active = false; };
-  }, [product.image_path]);
+function MovementTable({
+  movements,
+  products,
+  companyFor,
+  formatDate,
+  onHistory,
+  hideProduct = false,
+}) {
+  const productFor = (productId) =>
+    products.find((p) => p.id === productId);
 
   return (
-    <tr>
-      <td>
-        <div className="product-cell">
-          {photoUrl ? (
-            <img src={photoUrl} alt={product.name} />
-          ) : (
-            <div className="product-placeholder">P</div>
+    <div className="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            {!hideProduct && <th>Product</th>}
+            <th>Company</th>
+            <th>Date sent</th>
+            <th>Date returned</th>
+            <th>Status</th>
+          </tr>
+        </thead>
+
+        <tbody>
+          {movements.map((movement) => {
+            const product = productFor(movement.product_id);
+
+            return (
+              <tr key={movement.id}>
+                {!hideProduct && (
+                  <td>
+                    {product ? (
+                      <button
+                        type="button"
+                        onClick={() => onHistory(product)}
+                      >
+                        {product.name}
+                      </button>
+                    ) : (
+                      "Product unavailable"
+                    )}
+                    {product?.serial_number && (
+                      <small className="history-serial">
+                        {product.serial_number}
+                      </small>
+                    )}
+                  </td>
+                )}
+
+                <td>{companyFor(movement.company_id)}</td>
+                <td>{formatDate(movement.sent_at)}</td>
+                <td>{formatDate(movement.returned_at)}</td>
+                <td>
+                  <span
+                    className={
+                      movement.returned_at
+                        ? "status available"
+                        : "status sent"
+                    }
+                  >
+                    {movement.returned_at ? "Returned" : "With company"}
+                  </span>
+                </td>
+              </tr>
+            );
+          })}
+
+          {movements.length === 0 && (
+            <tr>
+              <td colSpan={hideProduct ? 4 : 5} className="empty-state">
+                No movement history found.
+              </td>
+            </tr>
           )}
-          <div>
-            <strong>{product.name}</strong>
-            {product.description && <small>{product.description}</small>}
-          </div>
-        </div>
-      </td>
-      <td>{product.serial_number || "—"}</td>
-      <td>{company?.name || "—"}</td>
-      <td>
-        <span className={`status ${product.status === "sent_to_company" ? "status-sent" : "status-shop"}`}>
-          {product.status === "sent_to_company" ? "With company" :
-           product.status === "returned_to_shop" ? "Returned" : "In shop"}
-        </span>
-      </td>
-      <td>
-        {product.status === "sent_to_company" ? (
-          <button className="return-button" onClick={() => onReturn(product.id)}>
-            Mark returned
-          </button>
-        ) : "—"}
-      </td>
-    </tr>
+        </tbody>
+      </table>
+    </div>
   );
 }
