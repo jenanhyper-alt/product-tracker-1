@@ -721,3 +721,40 @@ tbody tr:last-child td {
     padding: 27px;
   }
 }
+
+
+
+.product-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.product-actions button,
+.product-actions .return-button {
+  padding: 7px 11px;
+  border-radius: 6px;
+  border: 1px solid #dce2ea;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.product-actions .delete-button {
+  color: #dc2626;
+  background: #fff;
+  border-color: #fecaca;
+}
+
+.product-actions .delete-button:hover {
+  background: #fef2f2;
+}
+
+.form-help,
+.history-serial {
+  display: block;
+  color: #64748b;
+  font-size: 12px;
+  margin-top: 6px;
+}
